@@ -1,0 +1,442 @@
+package com.windclicker
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.graphics.Color
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlin.math.abs
+
+class WordFinderService : AccessibilityService() {
+
+    private lateinit var prefs: Prefs
+    private lateinit var windowManager: WindowManager
+    private var overlay: View? = null
+    private var messageView: View? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val loopHandler = Handler(Looper.getMainLooper())
+    private var autoClickRunning = false
+    private var autoClickAttempt = 0
+    private var autoClickInError = false
+    private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+
+    private class Match(val word: String, val bounds: Rect, val node: AccessibilityNodeInfo?)
+
+    override fun onServiceConnected() {
+        prefs = Prefs(this)
+        windowManager = getSystemService(WindowManager::class.java)
+        prefs.setOnEnabledChanged { enabled -> if (!enabled) hideOverlay() }
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        val target = prefs.targetPackage
+        val foreground = foregroundAppPackage()
+        when {
+            !prefs.enabled || target == null -> hideOverlay()
+            foreground == null -> Unit
+            foreground == target -> showOverlay()
+            else -> hideOverlay()
+        }
+    }
+
+    override fun onInterrupt() = Unit
+
+    override fun onDestroy() {
+        hideOverlay()
+        super.onDestroy()
+    }
+
+    private fun appWindows(): List<AccessibilityWindowInfo> =
+        windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+
+    // Keyboard, status bar and our own overlay are not TYPE_APPLICATION windows,
+    // so they don't make the button disappear.
+    private fun foregroundAppPackage(): String? {
+        val appWindows = appWindows()
+        val window = appWindows.firstOrNull { it.isActive } ?: appWindows.firstOrNull()
+        return window?.root?.packageName?.toString()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showOverlay() {
+        if (overlay != null) return
+        val density = resources.displayMetrics.density
+        val size = (52 * density).toInt()
+
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = prefs.overlayX ?: (16 * density).toInt()
+            y = prefs.overlayY ?: (240 * density).toInt()
+        }
+
+        val button = ImageView(this).apply {
+            setImageResource(R.drawable.ic_search)
+            val pad = (14 * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(ContextCompat.getColor(context, R.color.overlay_button))
+            }
+            elevation = 6 * density
+            alpha = 0.9f
+            contentDescription = getString(R.string.app_name)
+        }
+
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        var startX = 0
+        var startY = 0
+        var downRawX = 0f
+        var downRawY = 0f
+        var dragging = false
+        var longPressed = false
+        val longPress = Runnable {
+            longPressed = true
+            showDiagnostics()
+        }
+        button.setOnTouchListener { view, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = params.x; startY = params.y
+                    downRawX = ev.rawX; downRawY = ev.rawY
+                    dragging = false
+                    longPressed = false
+                    view.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downRawX
+                    val dy = ev.rawY - downRawY
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) dragging = true
+                    if (dragging) {
+                        view.removeCallbacks(longPress)
+                        // Gravity END: x grows towards the left.
+                        params.x = startX - dx.toInt()
+                        params.y = startY + dy.toInt()
+                        windowManager.updateViewLayout(view, params)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    view.removeCallbacks(longPress)
+                    if (dragging) {
+                        prefs.overlayX = params.x.coerceAtLeast(0)
+                        prefs.overlayY = params.y.coerceAtLeast(0)
+                    } else if (!longPressed) {
+                        onOverlayClick()
+                    }
+                }
+            }
+            true
+        }
+
+        windowManager.addView(button, params)
+        overlay = button
+    }
+
+    private fun setOverlayColor(colorRes: Int) {
+        (overlay?.background as? GradientDrawable)?.setColor(ContextCompat.getColor(this, colorRes))
+    }
+
+    private fun hideOverlay() {
+        stopAutoClick()
+        overlay?.let { runCatching { windowManager.removeView(it) } }
+        overlay = null
+    }
+
+    private fun onOverlayClick() {
+        if (autoClickRunning) {
+            stopAutoClick()
+            toast("Click continuo fermato")
+            return
+        }
+        val words = prefs.loadWords()
+        if (words.isEmpty()) {
+            toast("Nessuna parola: seleziona un file valido nell'app")
+            return
+        }
+        when (prefs.mode) {
+            ClickMode.AUTO_CLICK -> startAutoClick()
+            ClickMode.CLICK -> search(words) { matches, note -> report(matches, note, click = true) }
+            ClickMode.TOAST -> search(words) { matches, note -> report(matches, note, click = false) }
+        }
+    }
+
+    private fun report(matches: List<Match>, note: String?, click: Boolean) {
+        when {
+            click && matches.size == 1 -> {
+                perform(matches.single())
+                toast("Cliccato: ${matches.single().word}")
+            }
+            else -> {
+                // In click mode nothing or several candidates means it can't click: the user has to step in.
+                if (click) vibrate()
+                toast(if (matches.isEmpty()) note ?: "Nessuna parola trovata" else describe(matches))
+            }
+        }
+    }
+
+    private fun startAutoClick() {
+        autoClickRunning = true
+        autoClickAttempt = 0
+        autoClickInError = false
+        setOverlayColor(R.color.overlay_button_running)
+        toast("Click continuo avviato: ripremi il pulsante per fermarlo")
+        loopHandler.post(::autoClickTick)
+    }
+
+    private fun stopAutoClick() {
+        autoClickRunning = false
+        loopHandler.removeCallbacksAndMessages(null)
+        setOverlayColor(R.color.overlay_button)
+    }
+
+    // The next tick is scheduled only after the search completes, so a slow OCR pass never overlaps the next one.
+    private fun autoClickTick() {
+        if (!autoClickRunning) return
+        autoClickAttempt++
+        search(prefs.loadWords()) { matches, _ ->
+            if (!autoClickRunning) return@search
+            val attempt = "Tentativo $autoClickAttempt"
+            if (matches.size == 1) {
+                perform(matches.single())
+                toast("$attempt: cliccato ${matches.single().word}")
+                autoClickInError = false
+            } else {
+                // Vibrate only when the error starts: with short intervals a buzz on every tick would never stop.
+                if (!autoClickInError) vibrate()
+                autoClickInError = true
+                toast(
+                    if (matches.isEmpty()) "$attempt: nessuna parola trovata"
+                    else "$attempt: più corrispondenze (${describe(matches)})",
+                )
+            }
+            loopHandler.postDelayed(::autoClickTick, prefs.autoClickIntervalMs)
+        }
+    }
+
+    private fun vibrate() {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(VibratorManager::class.java).defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Vibrator::class.java)
+        }
+        val effect = VibrationEffect.createOneShot(3000, VibrationEffect.DEFAULT_AMPLITUDE)
+        // Alarm usage so the vibration isn't dropped as background haptics.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+        }
+    }
+
+    // Long-press on the button: shows what the service actually sees, to debug "word not found" on other phones.
+    private fun showDiagnostics() {
+        val nodes = mutableListOf<Pair<String, AccessibilityNodeInfo>>()
+        appWindows().forEach { window -> window.root?.let { collectTextNodes(it, nodes) } }
+        val words = prefs.loadWords()
+        val texts = nodes.map { it.first.replace('\n', ' ').take(30) }.distinct()
+        toast(
+            buildString {
+                appendLine("App: ${foregroundAppPackage() ?: "?"} · Android ${Build.VERSION.RELEASE}")
+                appendLine("Parole nel file: ${words.size} " + words.take(5).joinToString(", ") { "\"$it\"(${it.length})" })
+                appendLine("Testi letti a schermo: ${texts.size}")
+                append(texts.take(15).joinToString(" | "))
+            },
+            durationMs = 12_000,
+        )
+    }
+
+    private fun search(words: List<String>, onResult: (matches: List<Match>, note: String?) -> Unit) {
+        val nodes = mutableListOf<Pair<String, AccessibilityNodeInfo>>()
+        appWindows().forEach { window -> window.root?.let { collectTextNodes(it, nodes) } }
+
+        val matches = words.flatMap { word ->
+            val regex = wordRegex(word)
+            nodes.filter { (text, _) -> regex.containsMatchIn(text) }
+                .map { (_, node) -> Match(word, Rect().also { node.getBoundsInScreen(it) }, node) }
+                .withoutOverlaps()
+        }
+
+        if (matches.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            findWithOcr(words, onResult)
+        } else {
+            onResult(matches, null)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun findWithOcr(words: List<String>, onResult: (List<Match>, String?) -> Unit) {
+        // Our own message bubble would otherwise end up in the screenshot and match itself.
+        hideMessage()
+        takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+            override fun onSuccess(result: ScreenshotResult) {
+                val bitmap = result.hardwareBuffer.use { buffer ->
+                    Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                        ?.copy(Bitmap.Config.ARGB_8888, false)
+                }
+                if (bitmap == null) {
+                    onResult(emptyList(), null)
+                    return
+                }
+                textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
+                    .addOnSuccessListener { text ->
+                        val note = if (text.text.isBlank()) "Nessuna parola trovata (OCR: nessun testo riconosciuto)" else null
+                        onResult(matchOcrText(words, text), note)
+                    }
+                    .addOnFailureListener {
+                        onResult(emptyList(), "OCR non disponibile: il modello potrebbe essere ancora in download, riprova tra poco")
+                    }
+            }
+
+            override fun onFailure(errorCode: Int) {
+                onResult(
+                    emptyList(),
+                    if (errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) "Nessuna parola trovata (schermo protetto, OCR non possibile)"
+                    else "Nessuna parola trovata (OCR: screenshot non riuscito, errore $errorCode)",
+                )
+            }
+        })
+    }
+
+    private fun matchOcrText(words: List<String>, text: Text): List<Match> {
+        val lines = text.textBlocks.flatMap { it.lines }
+        return words.flatMap { word ->
+            val regex = wordRegex(word)
+            lines.flatMap { line ->
+                // Prefer single OCR elements for a precise tap; multi-word entries fall back to the whole line.
+                val elements = line.elements.filter { regex.matches(it.text) }
+                when {
+                    elements.isNotEmpty() -> elements.mapNotNull { it.boundingBox }
+                    regex.containsMatchIn(line.text) -> listOfNotNull(line.boundingBox)
+                    else -> emptyList()
+                }
+            }.map { Match(word, it, node = null) }
+        }
+    }
+
+    // A label and its clickable container often both carry the same text: count them once.
+    private fun List<Match>.withoutOverlaps(): List<Match> =
+        fold(mutableListOf()) { kept, match ->
+            if (kept.none { Rect.intersects(it.bounds, match.bounds) }) kept += match
+            kept
+        }
+
+    private fun describe(matches: List<Match>): String =
+        matches.groupingBy { it.word }.eachCount().entries
+            .joinToString(", ") { (word, count) -> if (count > 1) "$word (x$count)" else word }
+
+    private fun collectTextNodes(node: AccessibilityNodeInfo, out: MutableList<Pair<String, AccessibilityNodeInfo>>) {
+        if (node.isVisibleToUser) {
+            val text = node.text?.toString().takeUnless { it.isNullOrBlank() }
+                ?: node.contentDescription?.toString().takeUnless { it.isNullOrBlank() }
+            if (text != null) out += text to node
+        }
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { collectTextNodes(it, out) }
+        }
+    }
+
+    // Whole-word, case-insensitive: "gatto" must not match "gattone".
+    private fun wordRegex(word: String) =
+        Regex("(?<![\\p{L}\\p{N}])${Regex.escape(word)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+
+    private fun click(node: AccessibilityNodeInfo) {
+        var current: AccessibilityNodeInfo? = node
+        while (current != null) {
+            if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+            current = current.parent
+        }
+        // Nothing clickable in the hierarchy (e.g. games, WebViews): tap the text's center instead.
+        tap(Rect().also { node.getBoundsInScreen(it) })
+    }
+
+    private fun perform(match: Match) {
+        if (match.node != null) click(match.node) else tap(match.bounds)
+    }
+
+    private fun tap(bounds: Rect) {
+        val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    // A real Toast is suppressed by the system when the app's notifications are off
+    // (default on Android 13+), so the message is drawn as an accessibility overlay instead.
+    private fun hideMessage() {
+        messageView?.let { runCatching { windowManager.removeView(it) } }
+        messageView = null
+        handler.removeCallbacksAndMessages(null)
+    }
+
+    private fun toast(message: String, durationMs: Long = 3500) {
+        hideMessage()
+
+        val density = resources.displayMetrics.density
+        val view = TextView(this).apply {
+            text = message
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            val padH = (20 * density).toInt()
+            val padV = (12 * density).toInt()
+            setPadding(padH, padV, padH, padV)
+            background = GradientDrawable().apply {
+                cornerRadius = 24 * density
+                setColor(0xE6323232.toInt())
+            }
+            maxWidth = (resources.displayMetrics.widthPixels * 0.85).toInt()
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = (96 * density).toInt()
+        }
+        windowManager.addView(view, params)
+        messageView = view
+        handler.postDelayed({
+            runCatching { windowManager.removeView(view) }
+            if (messageView === view) messageView = null
+        }, durationMs)
+    }
+}

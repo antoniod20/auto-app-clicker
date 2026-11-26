@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">WindClicker</string>
+    <string name="service_description">Mostra un pulsante sopra l\'app scelta e cerca a schermo le parole del file selezionato.</string>
+</resources>

@@ -1,0 +1,16 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+*.apk
+*.aab
+*.jks
+*.keystore
+captures/
+.DS_Store
+
+# Personal variant, local only
+app/src/mela/
+app/src/testMela/
