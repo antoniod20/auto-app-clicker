@@ -18,7 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -80,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -126,7 +128,7 @@ private fun MainScreen() {
     var batteryOptimized by remember { mutableStateOf(false) }
     var fileName by remember { mutableStateOf(prefs.fileName) }
     var wordCount by remember { mutableStateOf(prefs.loadWords().size) }
-    var targetLabel by remember { mutableStateOf(prefs.targetLabel) }
+    var targetLabels by remember { mutableStateOf(prefs.targetLabels) }
     var enabled by remember { mutableStateOf(prefs.enabled) }
     var mode by remember { mutableStateOf(prefs.mode) }
     var intervalSeconds by remember { mutableFloatStateOf(prefs.autoClickIntervalMs / 1000f) }
@@ -256,7 +258,7 @@ private fun MainScreen() {
             }
             SettingCard(
                 title = "3. App di destinazione",
-                value = targetLabel ?: "Nessuna app selezionata",
+                value = targetLabels.joinToString(", ").ifEmpty { "Nessuna app selezionata" },
             ) {
                 FilledTonalButton(onClick = { showAppPicker = true }) { Text("Scegli app") }
             }
@@ -302,11 +304,12 @@ private fun MainScreen() {
 
     if (showAppPicker) {
         AppPickerDialog(
+            initialSelection = prefs.targetPackages,
             onDismiss = { showAppPicker = false },
-            onPick = { app ->
-                prefs.targetPackage = app.packageName
-                prefs.targetLabel = app.label
-                targetLabel = app.label
+            onConfirm = { apps ->
+                prefs.targetPackages = apps.map { it.packageName }.toSet()
+                prefs.targetLabels = apps.map { it.label }
+                targetLabels = prefs.targetLabels
                 showAppPicker = false
             },
         )
@@ -387,16 +390,21 @@ private fun EditorScreen(fileName: String, initialText: String, onClose: () -> U
 }
 
 @Composable
-private fun AppPickerDialog(onDismiss: () -> Unit, onPick: (AppEntry) -> Unit) {
+private fun AppPickerDialog(
+    initialSelection: Set<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<AppEntry>) -> Unit,
+) {
     val context = LocalContext.current
     var apps by remember { mutableStateOf<List<AppEntry>?>(null) }
+    var selected by remember { mutableStateOf(initialSelection) }
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.Default) { loadLaunchableApps(context) }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Scegli app") },
+        title = { Text("Scegli app (${selected.size})") },
         text = {
             val list = apps
             if (list == null) {
@@ -406,18 +414,28 @@ private fun AppPickerDialog(onDismiss: () -> Unit, onPick: (AppEntry) -> Unit) {
             } else {
                 LazyColumn(Modifier.heightIn(max = 480.dp)) {
                     items(list, key = { it.packageName }) { app ->
+                        val checked = app.packageName in selected
                         ListItem(
                             headlineContent = { Text(app.label) },
                             supportingContent = { Text(app.packageName, style = MaterialTheme.typography.bodySmall) },
                             leadingContent = { Image(app.icon, contentDescription = null, Modifier.size(40.dp)) },
+                            trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clickable { onPick(app) },
+                            modifier = Modifier.toggleable(value = checked, role = Role.Checkbox) { on ->
+                                selected = if (on) selected + app.packageName else selected - app.packageName
+                            },
                         )
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(apps.orEmpty().filter { it.packageName in selected }) },
+                enabled = apps != null,
+            ) { Text("Salva") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
     )
 }
 

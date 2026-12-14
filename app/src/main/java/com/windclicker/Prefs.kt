@@ -33,13 +33,16 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_FILE_NAME, null)
         set(value) = sp.edit { putString(KEY_FILE_NAME, value) }
 
-    var targetPackage: String?
-        get() = sp.getString(KEY_TARGET_PACKAGE, null)
-        set(value) = sp.edit { putString(KEY_TARGET_PACKAGE, value) }
+    // Versions before multi-app selection stored a single package/label: read them as a one-item list.
+    var targetPackages: Set<String>
+        get() = sp.getStringSet(KEY_TARGET_PACKAGES, null)?.toSet()
+            ?: setOfNotNull(sp.getString(KEY_LEGACY_TARGET_PACKAGE, null))
+        set(value) = sp.edit { putStringSet(KEY_TARGET_PACKAGES, value) }
 
-    var targetLabel: String?
-        get() = sp.getString(KEY_TARGET_LABEL, null)
-        set(value) = sp.edit { putString(KEY_TARGET_LABEL, value) }
+    var targetLabels: List<String>
+        get() = sp.getString(KEY_TARGET_LABELS, null)?.split('\n')?.filter { it.isNotEmpty() }
+            ?: listOfNotNull(sp.getString(KEY_LEGACY_TARGET_LABEL, null))
+        set(value) = sp.edit { putString(KEY_TARGET_LABELS, value.joinToString("\n")) }
 
     var mode: ClickMode
         get() = sp.getString(KEY_MODE, null)?.let { runCatching { ClickMode.valueOf(it) }.getOrNull() }
@@ -96,8 +99,10 @@ class Prefs(context: Context) {
         const val KEY_ENABLED = "enabled"
         const val KEY_FILE_URI = "file_uri"
         const val KEY_FILE_NAME = "file_name"
-        const val KEY_TARGET_PACKAGE = "target_package"
-        const val KEY_TARGET_LABEL = "target_label"
+        const val KEY_TARGET_PACKAGES = "target_packages"
+        const val KEY_TARGET_LABELS = "target_labels"
+        const val KEY_LEGACY_TARGET_PACKAGE = "target_package"
+        const val KEY_LEGACY_TARGET_LABEL = "target_label"
         const val KEY_MODE = "mode"
         const val KEY_LEGACY_CLICK_MODE = "click_mode"
         const val KEY_AUTO_CLICK_INTERVAL = "auto_click_interval_ms"

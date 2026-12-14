@@ -58,12 +58,12 @@ class WordFinderService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        val target = prefs.targetPackage
+        val targets = prefs.targetPackages
         val foreground = foregroundAppPackage()
         when {
-            !prefs.enabled || target == null -> hideOverlay()
+            !prefs.enabled || targets.isEmpty() -> hideOverlay()
             foreground == null -> Unit
-            foreground == target -> showOverlay()
+            foreground in targets -> showOverlay()
             else -> hideOverlay()
         }
     }

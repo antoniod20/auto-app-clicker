@@ -14,3 +14,7 @@ captures/
 # Personal variant, local only
 app/src/mela/
 app/src/testMela/
+
+# Release outputs from Android Studio
+app/standard/
+app/mela/

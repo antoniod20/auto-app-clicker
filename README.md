@@ -1,13 +1,13 @@
 # auto-app-clicker
 
-Piccola app Android che cerca a schermo, dentro un'app a tua scelta, le parole di un file di testo e te le mostra oppure ci clicca sopra.
+Piccola app Android che cerca a schermo, dentro le app che scegli, le parole di un file di testo e te le mostra oppure ci clicca sopra.
 
-Scegli un file `.txt` (una parola o frase per riga) e un'app di destinazione. Quando apri quell'app compare un pulsante flottante: premendolo, WindClicker legge il testo visibile e ti dice quali parole del file ci sono, oppure clicca quella trovata.
+Scegli un file `.txt` (una parola o frase per riga) e una o più app di destinazione. Quando apri una di quelle app compare un pulsante flottante: premendolo, WindClicker legge il testo visibile e ti dice quali parole del file ci sono, oppure clicca quella trovata.
 
 ## Funzionalità
 
 - **File parole**: scegli un `.txt` esistente o creane uno nuovo dove vuoi; editor integrato con *Seleziona tutto*, *Incolla* e *Salva*.
-- **App di destinazione**: il pulsante compare solo dentro l'app scelta e sparisce quando esci.
+- **App di destinazione**: puoi sceglierne più di una; il pulsante compare solo dentro le app scelte e sparisce quando esci.
 - **Pulsante flottante** trascinabile; la posizione viene ricordata.
 - **Tre modalità**:
   - **Messaggio**: mostra le parole trovate a schermo.
@@ -41,7 +41,7 @@ L'APK viene creato in `app/build/outputs/apk/standard/debug/`. Con un telefono c
 
 1. **Servizio di accessibilità**: dalla scheda 1 apri le impostazioni e attiva WindClicker. Su Android 13+ con APK installati fuori dal Play Store l'interruttore può essere bloccato: vai in *Impostazioni → App → WindClicker → ⋮ → Consenti impostazioni con restrizioni*.
 2. **File parole**: scegli o crea il file `.txt`.
-3. **App di destinazione**: scegli l'app in cui usare il pulsante.
+3. **App di destinazione**: spunta le app in cui usare il pulsante (anche più di una) e premi *Salva*.
 4. **Modalità**: Messaggio, Click o Continuo.
 
 Se compare l'avviso sull'ottimizzazione della batteria, escludi l'app: alcuni produttori (Samsung, Oppo, Xiaomi) chiudono i servizi in background e il pulsante sparisce.
