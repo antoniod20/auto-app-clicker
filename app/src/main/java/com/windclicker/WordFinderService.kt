@@ -49,7 +49,8 @@ class WordFinderService : AccessibilityService() {
     private var autoClickInError = false
     private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
-    private class Match(val word: String, val bounds: Rect, val node: AccessibilityNodeInfo?)
+    /** [exact]: the whole on-screen text is the entry (e.g. an answer button), not just contains it. */
+    private class Match(val word: String, val bounds: Rect, val node: AccessibilityNodeInfo?, val exact: Boolean)
 
     override fun onServiceConnected() {
         prefs = Prefs(this)
@@ -288,9 +289,12 @@ class WordFinderService : AccessibilityService() {
         val matches = words.flatMap { word ->
             val regex = wordRegex(word)
             nodes.filter { (text, _) -> regex.containsMatchIn(text) }
-                .map { (_, node) -> Match(word, Rect().also { node.getBoundsInScreen(it) }, node) }
-                .withoutOverlaps()
-        }
+                .map { (text, node) ->
+                    Match(word, Rect().also { node.getBoundsInScreen(it) }, node, exact = sameText(text, word))
+                }
+                .filter { isOnScreen(it.bounds) }
+                .innermostOnly()
+        }.preferExact()
 
         if (matches.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             findWithOcr(words, onResult)
@@ -339,22 +343,41 @@ class WordFinderService : AccessibilityService() {
             val regex = wordRegex(word)
             lines.flatMap { line ->
                 // Prefer single OCR elements for a precise tap; multi-word entries fall back to the whole line.
+                val exact = sameText(line.text, word)
                 val elements = line.elements.filter { regex.matches(it.text) }
                 when {
+                    exact -> listOfNotNull(line.boundingBox)
                     elements.isNotEmpty() -> elements.mapNotNull { it.boundingBox }
                     regex.containsMatchIn(line.text) -> listOfNotNull(line.boundingBox)
                     else -> emptyList()
-                }
-            }.map { Match(word, it, node = null) }
-        }
+                }.map { Match(word, it, node = null, exact = exact) }
+            }
+        }.preferExact()
     }
 
-    // A label and its clickable container often both carry the same text: count them once.
-    private fun List<Match>.withoutOverlaps(): List<Match> =
-        fold(mutableListOf()) { kept, match ->
-            if (kept.none { Rect.intersects(it.bounds, match.bounds) }) kept += match
-            kept
-        }
+    // A label and its container often both carry the same text: count them once, keeping the
+    // smallest (innermost) one so the tap lands on the text itself and not on the container's center.
+    private fun List<Match>.innermostOnly(): List<Match> =
+        sortedBy { it.bounds.width().toLong() * it.bounds.height() }
+            .fold(mutableListOf()) { kept, match ->
+                if (kept.none { Rect.intersects(it.bounds, match.bounds) }) kept += match
+                kept
+            }
+
+    // Quiz-like screens: the question text may contain an entry of the file while the answer
+    // buttons hold exactly one. Whole-text matches win; containment is only a fallback.
+    private fun List<Match>.preferExact(): List<Match> = filter { it.exact }.ifEmpty { this }
+
+    private fun sameText(screenText: String, word: String): Boolean = normalize(screenText) == normalize(word)
+
+    private fun normalize(text: String): String =
+        text.trim().trim { !it.isLetterOrDigit() }.replace(Regex("\\s+"), " ").lowercase()
+
+    // Nodes kept in the tree but scrolled away or hidden report empty or off-screen bounds.
+    private fun isOnScreen(bounds: Rect): Boolean {
+        val metrics = resources.displayMetrics
+        return !bounds.isEmpty && Rect.intersects(bounds, Rect(0, 0, metrics.widthPixels, metrics.heightPixels))
+    }
 
     private fun describe(matches: List<Match>): String =
         matches.groupingBy { it.word }.eachCount().entries
@@ -381,20 +404,21 @@ class WordFinderService : AccessibilityService() {
             if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
             current = current.parent
         }
-        // Nothing clickable in the hierarchy (e.g. games, WebViews): tap the text's center instead.
-        tap(Rect().also { node.getBoundsInScreen(it) })
     }
 
+    // A real tap on the text is what a finger does. ACTION_CLICK on the nearest clickable ancestor
+    // can hit a whole container (or a WebView) and pick the wrong answer, so it is only a fallback.
     private fun perform(match: Match) {
-        if (match.node != null) click(match.node) else tap(match.bounds)
+        if (!tap(match.bounds)) match.node?.let(::click)
     }
 
-    private fun tap(bounds: Rect) {
+    private fun tap(bounds: Rect): Boolean {
+        if (bounds.isEmpty) return false
         val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
             .build()
-        dispatchGesture(gesture, null, null)
+        return dispatchGesture(gesture, null, null)
     }
 
     // A real Toast is suppressed by the system when the app's notifications are off
