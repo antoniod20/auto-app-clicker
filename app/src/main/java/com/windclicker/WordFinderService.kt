@@ -305,9 +305,27 @@ class WordFinderService : AccessibilityService() {
 
     @RequiresApi(Build.VERSION_CODES.R)
     private fun findWithOcr(words: List<String>, onResult: (List<Match>, String?) -> Unit) {
-        // Our own message bubble would otherwise end up in the screenshot and match itself.
-        hideMessage()
-        takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+        // Our own message names the last clicked word: if it ends up in the image, OCR "finds" that
+        // word again and the app taps the message instead of reporting that nothing was found.
+        val window = appWindows().let { all -> all.firstOrNull { it.isActive } ?: all.firstOrNull() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && window != null) {
+            // Captures the app's window alone, without anything drawn over it.
+            val origin = Rect().also { window.getBoundsInScreen(it) }
+            takeScreenshotOfWindow(window.id, mainExecutor, ocrCallback(words, origin.left, origin.top, onResult))
+        } else {
+            // Full-screen capture: removing a view is asynchronous, so wait until it is off the screen.
+            val wait = if (messageView != null) MESSAGE_REMOVAL_MS else 0L
+            hideMessage()
+            loopHandler.postDelayed({
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, ocrCallback(words, 0, 0, onResult))
+            }, wait)
+        }
+    }
+
+    /** [left] and [top]: where the captured image starts on screen, to turn OCR boxes into tap positions. */
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun ocrCallback(words: List<String>, left: Int, top: Int, onResult: (List<Match>, String?) -> Unit) =
+        object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
                 val bitmap = result.hardwareBuffer.use { buffer ->
                     Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
@@ -320,7 +338,9 @@ class WordFinderService : AccessibilityService() {
                 textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
                     .addOnSuccessListener { text ->
                         val note = if (text.text.isBlank()) "Nessuna parola trovata (OCR: nessun testo riconosciuto)" else null
-                        onResult(matchOcrText(words, text), note)
+                        val matches = matchOcrText(words, text)
+                        matches.forEach { it.bounds.offset(left, top) }
+                        onResult(matches, note)
                     }
                     .addOnFailureListener {
                         onResult(emptyList(), "OCR non disponibile: il modello potrebbe essere ancora in download, riprova tra poco")
@@ -334,8 +354,7 @@ class WordFinderService : AccessibilityService() {
                     else "Nessuna parola trovata (OCR: screenshot non riuscito, errore $errorCode)",
                 )
             }
-        })
-    }
+        }
 
     private fun matchOcrText(words: List<String>, text: Text): List<Match> {
         val lines = text.textBlocks.flatMap { it.lines }
@@ -350,7 +369,7 @@ class WordFinderService : AccessibilityService() {
                     elements.isNotEmpty() -> elements.mapNotNull { it.boundingBox }
                     regex.containsMatchIn(line.text) -> listOfNotNull(line.boundingBox)
                     else -> emptyList()
-                }.map { Match(word, it, node = null, exact = exact) }
+                }.map { Match(word, Rect(it), node = null, exact = exact) }
             }
         }.preferExact()
     }
@@ -462,5 +481,9 @@ class WordFinderService : AccessibilityService() {
             runCatching { windowManager.removeView(view) }
             if (messageView === view) messageView = null
         }, durationMs)
+    }
+
+    private companion object {
+        const val MESSAGE_REMOVAL_MS = 300L
     }
 }

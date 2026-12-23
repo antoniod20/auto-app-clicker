@@ -1,8 +1,20 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+// Text of the hidden reminder: personal, so it lives in a git-ignored file. Without it a generic text is used.
+val reminder = Properties().apply {
+    val file = rootProject.file("reminder.properties")
+    if (file.exists()) file.reader(Charsets.UTF_8).use(::load)
+}
+
+fun javaString(text: String) =
+    text.map { if (it.code in 32..126 && it != '"' && it != '\\') it.toString() else "\\u%04x".format(it.code) }
+        .joinToString("", "\"", "\"")
 
 android {
     namespace = "com.windclicker"
@@ -12,24 +24,10 @@ android {
         applicationId = "com.windclicker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
-    }
-
-    flavorDimensions += "version"
-    productFlavors {
-        create("standard") {
-            dimension = "version"
-            isDefault = true
-        }
-        // Personal variant kept only on the local machine (git-ignored): skipped when its sources are absent.
-        if (file("src/mela").exists()) {
-            create("mela") {
-                dimension = "version"
-                applicationIdSuffix = ".mela"
-                versionNameSuffix = "_mela"
-            }
-        }
+        versionCode = 2
+        versionName = "1.1"
+        buildConfigField("String", "REMINDER_NAME", javaString(reminder.getProperty("name", "Promemoria")))
+        buildConfigField("String", "REMINDER_MESSAGE", javaString(reminder.getProperty("message", "Promemoria")))
     }
 
     buildTypes {
@@ -43,6 +41,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

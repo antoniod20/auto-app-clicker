@@ -15,6 +15,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_ENABLED, true)
         set(value) = sp.edit { putBoolean(KEY_ENABLED, value) }
 
+    var reminderEnabled: Boolean
+        get() = sp.getBoolean(KEY_REMINDER, false)
+        set(value) = sp.edit { putBoolean(KEY_REMINDER, value) }
+
     // SharedPreferences keeps listeners weakly, so the reference must be held here.
     private var enabledListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
 
@@ -97,6 +101,7 @@ class Prefs(context: Context) {
         // BOM and zero-width characters some editors add: invisible, but they break the match.
         val INVISIBLE_CHARS = Regex("[\uFEFF\u200B-\u200D\u2060]")
         const val KEY_ENABLED = "enabled"
+        const val KEY_REMINDER = "reminder_enabled"
         const val KEY_FILE_URI = "file_uri"
         const val KEY_FILE_NAME = "file_name"
         const val KEY_TARGET_PACKAGES = "target_packages"

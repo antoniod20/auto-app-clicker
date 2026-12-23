@@ -1,5 +1,6 @@
 package com.windclicker
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -9,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -18,7 +20,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -80,7 +83,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -95,7 +100,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        FlavorSetup.onAppStart(this)
+        Reminder.sync(this)
         enableEdgeToEdge()
         setContent {
             AppTheme { MainScreen() }
@@ -136,6 +141,52 @@ private fun MainScreen() {
     var showEditor by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val appName = stringResource(R.string.app_name)
+    val secret = remember { SecretSequence() }
+    var update by remember { mutableStateOf<Release?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
+
+    fun checkUpdates(manual: Boolean) {
+        if (updateBusy) return
+        updateBusy = true
+        scope.launch {
+            val result = runCatching { Updater.check() }
+            updateBusy = false
+            if (result.isSuccess) update = result.getOrNull()
+            if (!manual || update != null) return@launch
+            snackbarHostState.showSnackbar(
+                if (result.isSuccess) "Hai già l'ultima versione" else "Impossibile controllare gli aggiornamenti",
+            )
+        }
+    }
+
+    fun installUpdate(release: Release) {
+        if (updateBusy) return
+        updateBusy = true
+        scope.launch {
+            val result = runCatching { Updater.install(context, Updater.download(context, release)) }
+            updateBusy = false
+            if (result.isFailure) snackbarHostState.showSnackbar("Aggiornamento non riuscito, riprova")
+        }
+    }
+
+    LaunchedEffect(Unit) { checkUpdates(manual = false) }
+
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) scope.launch { snackbarHostState.showSnackbar("Consenti le notifiche per ricevere il promemoria") }
+    }
+
+    fun toggleReminder() {
+        val on = !prefs.reminderEnabled
+        prefs.reminderEnabled = on
+        Reminder.sync(context)
+        scope.launch {
+            snackbarHostState.showSnackbar("Impostazione ${BuildConfig.REMINDER_NAME} ${if (on) "attivata" else "disattivata"}")
+        }
+        if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LifecycleResumeEffect(Unit) {
         serviceEnabled = isServiceEnabled(context)
@@ -183,7 +234,12 @@ private fun MainScreen() {
     } else Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("WindClicker") },
+                title = {
+                    Text(
+                        appName,
+                        Modifier.pointerInput(Unit) { detectTapGestures { secret.onTitleTap(SystemClock.elapsedRealtime()) } },
+                    )
+                },
                 actions = {
                     Text(if (enabled) "On" else "Off", style = MaterialTheme.typography.labelLarge)
                     Switch(
@@ -206,9 +262,19 @@ private fun MainScreen() {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            update?.let { release ->
+                SettingCard(
+                    title = "Aggiornamento disponibile",
+                    value = "Versione ${release.version} (hai la ${BuildConfig.VERSION_NAME})",
+                ) {
+                    FilledTonalButton(onClick = { installUpdate(release) }, enabled = !updateBusy) {
+                        Text(if (updateBusy) "Scarico…" else "Aggiorna")
+                    }
+                }
+            }
             SettingCard(
                 title = "1. Servizio di accessibilità",
-                value = if (serviceEnabled) "Attivo" else "Non attivo: abilita WindClicker nelle impostazioni",
+                value = if (serviceEnabled) "Attivo" else "Non attivo: abilita $appName nelle impostazioni",
             ) {
                 FilledTonalButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                     Text(if (serviceEnabled) "Impostazioni" else "Attiva")
@@ -217,7 +283,7 @@ private fun MainScreen() {
             if (batteryOptimized) {
                 SettingCard(
                     title = "Ottimizzazione batteria attiva",
-                    value = "Il sistema può chiudere WindClicker in background e far sparire il pulsante. " +
+                    value = "Il sistema può chiudere $appName in background e far sparire il pulsante. " +
                         "Escludila dall'ottimizzazione; su ColorOS consenti anche l'attività in background nelle info dell'app.",
                 ) {
                     TextButton(onClick = {
@@ -273,6 +339,11 @@ private fun MainScreen() {
                                 onClick = {
                                     mode = value
                                     prefs.mode = value
+                                    if (value != ClickMode.AUTO_CLICK) {
+                                        secret.reset()
+                                    } else if (secret.onContinuousTap(SystemClock.elapsedRealtime())) {
+                                        toggleReminder()
+                                    }
                                 },
                                 shape = SegmentedButtonDefaults.itemShape(index, modes.size),
                             ) { Text(label) }
@@ -299,6 +370,11 @@ private fun MainScreen() {
                     }
                 }
             }
+            TextButton(
+                onClick = { checkUpdates(manual = true) },
+                enabled = !updateBusy,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            ) { Text("Versione ${BuildConfig.VERSION_NAME} · Cerca aggiornamenti") }
         }
     }
 
