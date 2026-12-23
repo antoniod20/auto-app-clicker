@@ -11,8 +11,6 @@ local.properties
 captures/
 .DS_Store
 
-# Personal text of the hidden reminder
-reminder.properties
 
 # Release outputs from Android Studio
 app/standard/

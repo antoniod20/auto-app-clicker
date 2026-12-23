@@ -15,6 +15,8 @@ import java.time.ZonedDateTime
 
 object Reminder {
     const val ACTION_REMIND = "com.windclicker.REMIND"
+    const val NAME = "Mela"
+    private const val MESSAGE = "Melins hai fatto le domande? 😂 Love you ❤️"
     private const val CHANNEL_ID = "reminder"
     private val DAYS = setOf(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
     private val TIME: LocalTime = LocalTime.of(23, 0)
@@ -53,7 +55,7 @@ object Reminder {
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_heart)
-            .setContentTitle(BuildConfig.REMINDER_MESSAGE)
+            .setContentTitle(MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .build()

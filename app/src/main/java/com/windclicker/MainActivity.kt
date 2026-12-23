@@ -143,6 +143,7 @@ private fun MainScreen() {
     val scope = rememberCoroutineScope()
     val appName = stringResource(R.string.app_name)
     val secret = remember { SecretSequence() }
+    var reminderOn by remember { mutableStateOf(prefs.reminderEnabled) }
     var update by remember { mutableStateOf<Release?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
 
@@ -177,11 +178,12 @@ private fun MainScreen() {
     }
 
     fun toggleReminder() {
-        val on = !prefs.reminderEnabled
+        val on = !reminderOn
+        reminderOn = on
         prefs.reminderEnabled = on
         Reminder.sync(context)
         scope.launch {
-            snackbarHostState.showSnackbar("Impostazione ${BuildConfig.REMINDER_NAME} ${if (on) "attivata" else "disattivata"}")
+            snackbarHostState.showSnackbar("Impostazione ${Reminder.NAME} ${if (on) "attivata" else "disattivata"}")
         }
         if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -368,6 +370,15 @@ private fun MainScreen() {
                             steps = 18,
                         )
                     }
+                }
+            }
+            // Only shown once the hidden reminder has been switched on.
+            if (reminderOn) {
+                SettingCard(
+                    title = "Notifica ${Reminder.NAME}",
+                    value = "Attiva: martedì, giovedì e venerdì alle 23:00",
+                ) {
+                    FilledTonalButton(onClick = ::toggleReminder) { Text("Disattiva") }
                 }
             }
             TextButton(
