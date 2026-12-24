@@ -1,5 +1,5 @@
 <resources>
-    <color name="ic_launcher_background">#3F5F90</color>
+    <color name="ic_launcher_background">#1D4ED8</color>
     <color name="overlay_button">#3F5F90</color>
     <color name="overlay_button_running">#B3261E</color>
 </resources>

@@ -49,8 +49,10 @@ class WordFinderService : AccessibilityService() {
     private var autoClickInError = false
     private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
-    /** [exact]: the whole on-screen text is the entry (e.g. an answer button), not just contains it. */
-    private class Match(val word: String, val bounds: Rect, val node: AccessibilityNodeInfo?, val exact: Boolean)
+    private class Match(val word: String, val bounds: Rect, val node: AccessibilityNodeInfo?)
+
+    // Parsed notes, kept while the file doesn't change: continuous mode searches several times a second.
+    private var matcher: Pair<String, NoteMatcher>? = null
 
     override fun onServiceConnected() {
         prefs = Prefs(this)
@@ -183,15 +185,14 @@ class WordFinderService : AccessibilityService() {
             toast("Click continuo fermato")
             return
         }
-        val words = prefs.loadWords()
-        if (words.isEmpty()) {
+        if (prefs.loadWords().isEmpty()) {
             toast("Nessuna parola: seleziona un file valido nell'app")
             return
         }
         when (prefs.mode) {
             ClickMode.AUTO_CLICK -> startAutoClick()
-            ClickMode.CLICK -> search(words) { matches, note -> report(matches, note, click = true) }
-            ClickMode.TOAST -> search(words) { matches, note -> report(matches, note, click = false) }
+            ClickMode.CLICK -> search { matches, note -> report(matches, note, click = true) }
+            ClickMode.TOAST -> search { matches, note -> report(matches, note, click = false) }
         }
     }
 
@@ -204,7 +205,7 @@ class WordFinderService : AccessibilityService() {
             else -> {
                 // In click mode nothing or several candidates means it can't click: the user has to step in.
                 if (click) vibrate()
-                toast(if (matches.isEmpty()) note ?: "Nessuna parola trovata" else describe(matches))
+                toast(if (matches.isEmpty()) note ?: "Nessuna risposta trovata" else describe(matches))
             }
         }
     }
@@ -228,7 +229,7 @@ class WordFinderService : AccessibilityService() {
     private fun autoClickTick() {
         if (!autoClickRunning) return
         autoClickAttempt++
-        search(prefs.loadWords()) { matches, _ ->
+        search { matches, _ ->
             if (!autoClickRunning) return@search
             val attempt = "Tentativo $autoClickAttempt"
             if (matches.size == 1) {
@@ -240,7 +241,7 @@ class WordFinderService : AccessibilityService() {
                 if (!autoClickInError) vibrate()
                 autoClickInError = true
                 toast(
-                    if (matches.isEmpty()) "$attempt: nessuna parola trovata"
+                    if (matches.isEmpty()) "$attempt: nessuna risposta trovata"
                     else "$attempt: più corrispondenze (${describe(matches)})",
                 )
             }
@@ -274,7 +275,7 @@ class WordFinderService : AccessibilityService() {
         toast(
             buildString {
                 appendLine("App: ${foregroundAppPackage() ?: "?"} · Android ${Build.VERSION.RELEASE}")
-                appendLine("Parole nel file: ${words.size} " + words.take(5).joinToString(", ") { "\"$it\"(${it.length})" })
+                appendLine("Righe nel file: ${words.size} " + words.take(5).joinToString(", ") { "\"$it\"(${it.length})" })
                 appendLine("Testi letti a schermo: ${texts.size}")
                 append(texts.take(15).joinToString(" | "))
             },
@@ -282,49 +283,52 @@ class WordFinderService : AccessibilityService() {
         )
     }
 
-    private fun search(words: List<String>, onResult: (matches: List<Match>, note: String?) -> Unit) {
+    private fun notes(): NoteMatcher {
+        val text = prefs.readText().orEmpty()
+        matcher?.let { (source, parsed) -> if (source == text) return parsed }
+        return NoteMatcher(text).also { matcher = text to it }
+    }
+
+    private fun search(onResult: (matches: List<Match>, note: String?) -> Unit) {
         val nodes = mutableListOf<Pair<String, AccessibilityNodeInfo>>()
         appWindows().forEach { window -> window.root?.let { collectTextNodes(it, nodes) } }
+        val visible = nodes.map { (text, node) -> Triple(text, node, Rect().also { node.getBoundsInScreen(it) }) }
+            .filter { (_, _, bounds) -> isOnScreen(bounds) }
 
-        val matches = words.flatMap { word ->
-            val regex = wordRegex(word)
-            nodes.filter { (text, _) -> regex.containsMatchIn(text) }
-                .map { (text, node) ->
-                    Match(word, Rect().also { node.getBoundsInScreen(it) }, node, exact = sameText(text, word))
-                }
-                .filter { isOnScreen(it.bounds) }
-                .innermostOnly()
-        }.preferExact()
+        val notes = notes()
+        val matches = notes.find(visible.map { ScreenText(it.first) })
+            .map { hit -> Match(hit.label, visible[hit.index].third, visible[hit.index].second) }
+            .innermostOnly()
 
         if (matches.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            findWithOcr(words, onResult)
+            findWithOcr(notes, onResult)
         } else {
             onResult(matches, null)
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    private fun findWithOcr(words: List<String>, onResult: (List<Match>, String?) -> Unit) {
+    private fun findWithOcr(notes: NoteMatcher, onResult: (List<Match>, String?) -> Unit) {
         // Our own message names the last clicked word: if it ends up in the image, OCR "finds" that
         // word again and the app taps the message instead of reporting that nothing was found.
         val window = appWindows().let { all -> all.firstOrNull { it.isActive } ?: all.firstOrNull() }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && window != null) {
             // Captures the app's window alone, without anything drawn over it.
             val origin = Rect().also { window.getBoundsInScreen(it) }
-            takeScreenshotOfWindow(window.id, mainExecutor, ocrCallback(words, origin.left, origin.top, onResult))
+            takeScreenshotOfWindow(window.id, mainExecutor, ocrCallback(notes, origin.left, origin.top, onResult))
         } else {
             // Full-screen capture: removing a view is asynchronous, so wait until it is off the screen.
             val wait = if (messageView != null) MESSAGE_REMOVAL_MS else 0L
             hideMessage()
             loopHandler.postDelayed({
-                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, ocrCallback(words, 0, 0, onResult))
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, ocrCallback(notes, 0, 0, onResult))
             }, wait)
         }
     }
 
     /** [left] and [top]: where the captured image starts on screen, to turn OCR boxes into tap positions. */
     @RequiresApi(Build.VERSION_CODES.R)
-    private fun ocrCallback(words: List<String>, left: Int, top: Int, onResult: (List<Match>, String?) -> Unit) =
+    private fun ocrCallback(notes: NoteMatcher, left: Int, top: Int, onResult: (List<Match>, String?) -> Unit) =
         object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
                 val bitmap = result.hardwareBuffer.use { buffer ->
@@ -337,8 +341,8 @@ class WordFinderService : AccessibilityService() {
                 }
                 textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
                     .addOnSuccessListener { text ->
-                        val note = if (text.text.isBlank()) "Nessuna parola trovata (OCR: nessun testo riconosciuto)" else null
-                        val matches = matchOcrText(words, text)
+                        val note = if (text.text.isBlank()) "Nessuna risposta trovata (OCR: nessun testo riconosciuto)" else null
+                        val matches = matchOcrText(notes, text)
                         matches.forEach { it.bounds.offset(left, top) }
                         onResult(matches, note)
                     }
@@ -350,28 +354,39 @@ class WordFinderService : AccessibilityService() {
             override fun onFailure(errorCode: Int) {
                 onResult(
                     emptyList(),
-                    if (errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) "Nessuna parola trovata (schermo protetto, OCR non possibile)"
-                    else "Nessuna parola trovata (OCR: screenshot non riuscito, errore $errorCode)",
+                    if (errorCode == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) "Nessuna risposta trovata (schermo protetto, OCR non possibile)"
+                    else "Nessuna risposta trovata (OCR: screenshot non riuscito, errore $errorCode)",
                 )
             }
         }
 
-    private fun matchOcrText(words: List<String>, text: Text): List<Match> {
-        val lines = text.textBlocks.flatMap { it.lines }
-        return words.flatMap { word ->
-            val regex = wordRegex(word)
-            lines.flatMap { line ->
-                // Prefer single OCR elements for a precise tap; multi-word entries fall back to the whole line.
-                val exact = sameText(line.text, word)
-                val elements = line.elements.filter { regex.matches(it.text) }
-                when {
-                    exact -> listOfNotNull(line.boundingBox)
-                    elements.isNotEmpty() -> elements.mapNotNull { it.boundingBox }
-                    regex.containsMatchIn(line.text) -> listOfNotNull(line.boundingBox)
-                    else -> emptyList()
-                }.map { Match(word, Rect(it), node = null, exact = exact) }
+    private fun matchOcrText(notes: NoteMatcher, text: Text): List<Match> {
+        val texts = mutableListOf<ScreenText>()
+        val lines = mutableListOf<Text.Line?>()
+        val boxes = mutableListOf<Rect?>()
+        for (block in text.textBlocks) {
+            // A long question wraps: its first lines have no question mark but are still the question.
+            val lastQuestionLine = block.lines.indexOfLast { '?' in it.text }
+            block.lines.forEachIndexed { i, line ->
+                texts += ScreenText(line.text, question = i <= lastQuestionLine)
+                lines += line
+                boxes += line.boundingBox
             }
-        }.preferExact()
+            // A long answer wraps too.
+            if (block.lines.size > 1) {
+                texts += ScreenText(block.text)
+                lines += null
+                boxes += block.boundingBox
+            }
+        }
+        return notes.find(texts).flatMap { hit ->
+            val word = NoteMatcher.tokenize(hit.label)
+            // A single word inside a longer line: tap the word, not the middle of the line.
+            val elements = lines[hit.index]?.elements.orEmpty()
+                .filter { hit.contained && NoteMatcher.tokenize(it.text) == word }
+                .mapNotNull { it.boundingBox }
+            elements.ifEmpty { listOfNotNull(boxes[hit.index]) }.map { Match(hit.label, Rect(it), node = null) }
+        }.innermostOnly()
     }
 
     // A label and its container often both carry the same text: count them once, keeping the
@@ -379,18 +394,10 @@ class WordFinderService : AccessibilityService() {
     private fun List<Match>.innermostOnly(): List<Match> =
         sortedBy { it.bounds.width().toLong() * it.bounds.height() }
             .fold(mutableListOf()) { kept, match ->
-                if (kept.none { Rect.intersects(it.bounds, match.bounds) }) kept += match
+                val word = NoteMatcher.tokenize(match.word)
+                if (kept.none { Rect.intersects(it.bounds, match.bounds) && NoteMatcher.tokenize(it.word) == word }) kept += match
                 kept
             }
-
-    // Quiz-like screens: the question text may contain an entry of the file while the answer
-    // buttons hold exactly one. Whole-text matches win; containment is only a fallback.
-    private fun List<Match>.preferExact(): List<Match> = filter { it.exact }.ifEmpty { this }
-
-    private fun sameText(screenText: String, word: String): Boolean = normalize(screenText) == normalize(word)
-
-    private fun normalize(text: String): String =
-        text.trim().trim { !it.isLetterOrDigit() }.replace(Regex("\\s+"), " ").lowercase()
 
     // Nodes kept in the tree but scrolled away or hidden report empty or off-screen bounds.
     private fun isOnScreen(bounds: Rect): Boolean {
@@ -412,10 +419,6 @@ class WordFinderService : AccessibilityService() {
             node.getChild(i)?.let { collectTextNodes(it, out) }
         }
     }
-
-    // Whole-word, case-insensitive: "gatto" must not match "gattone".
-    private fun wordRegex(word: String) =
-        Regex("(?<![\\p{L}\\p{N}])${Regex.escape(word)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
 
     private fun click(node: AccessibilityNodeInfo) {
         var current: AccessibilityNodeInfo? = node

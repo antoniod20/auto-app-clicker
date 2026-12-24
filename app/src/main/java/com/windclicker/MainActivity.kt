@@ -301,8 +301,8 @@ private fun MainScreen() {
                 }
             }
             SettingCard(
-                title = "2. File parole (.txt)",
-                value = fileName?.let { "$it · $wordCount parole" } ?: "Nessun file selezionato",
+                title = "2. File risposte (.txt)",
+                value = fileName?.let { "$it · $wordCount righe" } ?: "Nessun file selezionato",
             ) {
                 TextButton(onClick = { fileCreator.launch("parole.txt") }) { Text("Nuovo") }
                 OutlinedButton(onClick = { filePicker.launch(arrayOf("text/plain")) }) { Text("Scegli") }
@@ -353,9 +353,9 @@ private fun MainScreen() {
                     }
                     Text(
                         when (mode) {
-                            ClickMode.TOAST -> "Mostra le parole trovate a schermo."
-                            ClickMode.CLICK -> "Clicca la parola se ne trova una sola; altrimenti vibra per 3 secondi e mostra cosa ha trovato."
-                            ClickMode.AUTO_CLICK -> "Cerca e clicca ripetutamente finché non ripremi il pulsante (rosso mentre è attivo). Se non trova la parola o ne trova più di una, vibra per 3 secondi e continua a riprovare."
+                            ClickMode.TOAST -> "Mostra le risposte trovate a schermo."
+                            ClickMode.CLICK -> "Clicca la risposta se ne trova una sola; altrimenti vibra per 3 secondi e mostra cosa ha trovato."
+                            ClickMode.AUTO_CLICK -> "Cerca e clicca ripetutamente finché non ripremi il pulsante (rosso mentre è attivo). Se non trova la risposta o ne trova più di una, vibra per 3 secondi e continua a riprovare."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
