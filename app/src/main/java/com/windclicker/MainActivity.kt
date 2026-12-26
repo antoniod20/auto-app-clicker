@@ -73,6 +73,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -94,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -137,6 +139,8 @@ private fun MainScreen() {
     var enabled by remember { mutableStateOf(prefs.enabled) }
     var mode by remember { mutableStateOf(prefs.mode) }
     var intervalSeconds by remember { mutableFloatStateOf(prefs.autoClickIntervalMs / 1000f) }
+    var vibrationPercent by remember { mutableFloatStateOf(prefs.vibrationPercent.toFloat()) }
+    val vibration = remember { Vibration(context) }
     var showAppPicker by remember { mutableStateOf(false) }
     var showEditor by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -146,6 +150,7 @@ private fun MainScreen() {
     var reminderOn by remember { mutableStateOf(prefs.reminderEnabled) }
     var update by remember { mutableStateOf<Release?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
+    var showNotes by remember { mutableStateOf(false) }
 
     fun checkUpdates(manual: Boolean) {
         if (updateBusy) return
@@ -269,6 +274,7 @@ private fun MainScreen() {
                     title = "Aggiornamento disponibile",
                     value = "Versione ${release.version} (hai la ${BuildConfig.VERSION_NAME})",
                 ) {
+                    TextButton(onClick = { showNotes = true }) { Text("Novità") }
                     FilledTonalButton(onClick = { installUpdate(release) }, enabled = !updateBusy) {
                         Text(if (updateBusy) "Scarico…" else "Aggiorna")
                     }
@@ -355,7 +361,7 @@ private fun MainScreen() {
                         when (mode) {
                             ClickMode.TOAST -> "Mostra le risposte trovate a schermo."
                             ClickMode.CLICK -> "Clicca la risposta se ne trova una sola; altrimenti vibra per 3 secondi e mostra cosa ha trovato."
-                            ClickMode.AUTO_CLICK -> "Cerca e clicca ripetutamente finché non ripremi il pulsante (rosso mentre è attivo). Se non trova la risposta o ne trova più di una, vibra per 3 secondi e continua a riprovare."
+                            ClickMode.AUTO_CLICK -> "Cerca e clicca ripetutamente finché non ripremi il pulsante (rosso mentre è attivo). Se non trova la risposta o ne trova più di una, continua a riprovare e vibra finché non premi il pulsante o non riesce a cliccare."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -370,6 +376,19 @@ private fun MainScreen() {
                             steps = 18,
                         )
                     }
+                    if (mode != ClickMode.TOAST) {
+                        Text("Intensità vibrazione: ${vibrationPercent.roundToInt()}%", style = MaterialTheme.typography.labelLarge)
+                        Slider(
+                            value = vibrationPercent,
+                            onValueChange = { vibrationPercent = it },
+                            onValueChangeFinished = {
+                                prefs.vibrationPercent = vibrationPercent.roundToInt()
+                                vibration.once(prefs.vibrationPercent, 700)
+                            },
+                            valueRange = 10f..100f,
+                            steps = 8,
+                        )
+                    }
                 }
             }
             // Only shown once the hidden reminder has been switched on.
@@ -381,13 +400,14 @@ private fun MainScreen() {
                     FilledTonalButton(onClick = ::toggleReminder) { Text("Disattiva") }
                 }
             }
-            TextButton(
-                onClick = { checkUpdates(manual = true) },
-                enabled = !updateBusy,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            ) { Text("Versione ${BuildConfig.VERSION_NAME} · Cerca aggiornamenti") }
+            SettingCard(title = "Versione ${BuildConfig.VERSION_NAME}", value = "Novità di ogni versione e aggiornamenti") {
+                TextButton(onClick = { checkUpdates(manual = true) }, enabled = !updateBusy) { Text("Cerca aggiornamenti") }
+                FilledTonalButton(onClick = { showNotes = true }) { Text("Novità") }
+            }
         }
     }
+
+    if (showNotes) ReleaseNotesDialog(onDismiss = { showNotes = false })
 
     if (showAppPicker) {
         AppPickerDialog(
@@ -401,6 +421,34 @@ private fun MainScreen() {
             },
         )
     }
+}
+
+@Composable
+private fun ReleaseNotesDialog(onDismiss: () -> Unit) {
+    // Null while loading.
+    val result by produceState<Result<List<ReleaseNotes>>?>(null) { value = runCatching { Updater.notes() } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Chiudi") } },
+        title = { Text("Novità") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                val notes = result?.getOrNull()
+                when {
+                    result == null -> Text("Carico…")
+                    notes == null -> Text("Impossibile caricare le novità: controlla la connessione e riprova.")
+                    notes.isEmpty() -> Text("Nessuna versione pubblicata.")
+                    else -> notes.forEach { release ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val installed = if (release.version == BuildConfig.VERSION_NAME) " (installata)" else ""
+                            Text("Versione ${release.version}$installed", style = MaterialTheme.typography.titleSmall)
+                            Text(release.text.ifEmpty { "Nessuna nota." }, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable

@@ -58,6 +58,11 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_AUTO_CLICK_INTERVAL, 1000L)
         set(value) = sp.edit { putLong(KEY_AUTO_CLICK_INTERVAL, value) }
 
+    /** Strength of the vibration, from 10 to 100. */
+    var vibrationPercent: Int
+        get() = sp.getInt(KEY_VIBRATION, 100)
+        set(value) = sp.edit { putInt(KEY_VIBRATION, value) }
+
     var overlayX: Int?
         get() = sp.getInt(KEY_OVERLAY_X, -1).takeIf { it >= 0 }
         set(value) = sp.edit { putInt(KEY_OVERLAY_X, value ?: -1) }
@@ -111,6 +116,7 @@ class Prefs(context: Context) {
         const val KEY_MODE = "mode"
         const val KEY_LEGACY_CLICK_MODE = "click_mode"
         const val KEY_AUTO_CLICK_INTERVAL = "auto_click_interval_ms"
+        const val KEY_VIBRATION = "vibration_percent"
         const val KEY_OVERLAY_X = "overlay_x"
         const val KEY_OVERLAY_Y = "overlay_y"
     }

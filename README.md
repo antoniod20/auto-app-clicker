@@ -12,12 +12,14 @@ Scegli un file `.txt` (una parola o frase per riga) e una o più app di destinaz
 - **Tre modalità**:
   - **Messaggio**: mostra le parole trovate a schermo.
   - **Click**: se trova una sola corrispondenza la clicca; se non ne trova o ne trova più di una vibra per 3 secondi e mostra cosa ha trovato.
-  - **Continuo**: cerca e clicca a intervalli regolari (da 0,5 a 10 s, regolabili con uno slider) finché non ripremi il pulsante, che diventa rosso mentre è attivo. In caso di errore vibra e continua a riprovare.
+  - **Continuo**: cerca e clicca a intervalli regolari (da 0,5 a 10 s, regolabili con uno slider) finché non ripremi il pulsante, che diventa rosso mentre è attivo. Se non trova la risposta continua a riprovare e vibra finché non premi il pulsante o non riesce a cliccare.
+- **Intensità della vibrazione** regolabile dal 10 al 100%, con prova immediata. Sui telefoni che non la supportano diventa una vibrazione a impulsi più o meno lunghi.
 - **Domande e risposte**: puoi incollare gli appunti così come sono, vedi [Formato del file](#formato-del-file).
 - **Confronto a parole intere**, senza distinguere maiuscole, accenti e punteggiatura (`gatto` non trova `gattone`). La stessa risposta presente più volte conta come ambigua.
 - **OCR di riserva**: se il testo non è leggibile tramite l'accessibilità (giochi, app disegnate su canvas), TapWord fa uno screenshot e lo analizza con ML Kit Text Recognition (modello scaricato da Google Play Services).
 - **Interruttore On/Off** nella barra in alto.
 - **Aggiornamenti**: all'apertura l'app controlla se su GitHub Releases c'è una versione più nuova; puoi scaricarla e installarla da lì (Android chiede sempre conferma).
+- **Novità**: le note di ogni versione, lette dalle release su GitHub.
 - **Diagnostica**: tieni premuto il pulsante flottante per vedere cosa legge il servizio (app riconosciuta, parole del file, testi a schermo).
 
 ## Formato del file

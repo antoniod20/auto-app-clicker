@@ -11,20 +11,38 @@ import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 class Release(val version: String, val apkUrl: String, val sha256: String?)
 
+class ReleaseNotes(val version: String, val text: String)
+
 /** Finds, downloads and installs new versions published as GitHub Releases. */
 object Updater {
-    private const val LATEST = "https://api.github.com/repos/antoniod20/auto-app-clicker/releases/latest"
+    private const val RELEASES = "https://api.github.com/repos/antoniod20/auto-app-clicker/releases"
 
     /** The latest release if it is newer than this app, or null. Throws [IOException] if GitHub can't be reached. */
-    suspend fun check(): Release? = withContext(Dispatchers.IO) {
-        val connection = open(LATEST)
+    suspend fun check(): Release? = get("$RELEASES/latest")?.let(::parse)
+
+    /** What changed in each published version, newest first. */
+    suspend fun notes(): List<ReleaseNotes> {
+        val releases = JSONArray(get(RELEASES) ?: return emptyList())
+        return (0 until releases.length()).map(releases::getJSONObject).map {
+            ReleaseNotes(it.getString("tag_name").removePrefix("v"), plainText(if (it.isNull("body")) "" else it.getString("body")))
+        }
+    }
+
+    /** The notes are written in Markdown: turn its lists into bullets and drop headings and bold marks. */
+    fun plainText(markdown: String): String = markdown.lines().joinToString("\n") { line ->
+        line.trim().replace(Regex("^[-*]\\s+"), "• ").replace(Regex("^#+\\s+"), "").replace("**", "").replace("`", "")
+    }.trim()
+
+    private suspend fun get(url: String): String? = withContext(Dispatchers.IO) {
+        val connection = open(url)
         try {
             when (val code = connection.responseCode) {
-                HttpURLConnection.HTTP_OK -> parse(connection.inputStream.bufferedReader().use { it.readText() })
+                HttpURLConnection.HTTP_OK -> connection.inputStream.bufferedReader().use { it.readText() }
                 HttpURLConnection.HTTP_NOT_FOUND -> null // nothing published yet
                 else -> throw IOException("GitHub: HTTP $code")
             }

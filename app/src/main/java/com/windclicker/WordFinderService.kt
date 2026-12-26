@@ -4,11 +4,6 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
-import android.media.AudioAttributes
-import android.os.VibrationAttributes
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -47,6 +42,7 @@ class WordFinderService : AccessibilityService() {
     private var autoClickRunning = false
     private var autoClickAttempt = 0
     private var autoClickInError = false
+    private val vibration by lazy { Vibration(this) }
     private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
     private class Match(val word: String, val bounds: Rect, val node: AccessibilityNodeInfo?)
@@ -204,7 +200,7 @@ class WordFinderService : AccessibilityService() {
             }
             else -> {
                 // In click mode nothing or several candidates means it can't click: the user has to step in.
-                if (click) vibrate()
+                if (click) vibration.once(prefs.vibrationPercent, 3_000)
                 toast(if (matches.isEmpty()) note ?: "Nessuna risposta trovata" else describe(matches))
             }
         }
@@ -221,8 +217,14 @@ class WordFinderService : AccessibilityService() {
 
     private fun stopAutoClick() {
         autoClickRunning = false
+        endAutoClickError()
         loopHandler.removeCallbacksAndMessages(null)
         setOverlayColor(R.color.overlay_button)
+    }
+
+    private fun endAutoClickError() {
+        if (autoClickInError) vibration.stop()
+        autoClickInError = false
     }
 
     // The next tick is scheduled only after the search completes, so a slow OCR pass never overlaps the next one.
@@ -235,10 +237,11 @@ class WordFinderService : AccessibilityService() {
             if (matches.size == 1) {
                 perform(matches.single())
                 toast("$attempt: cliccato ${matches.single().word}")
-                autoClickInError = false
+                endAutoClickError()
             } else {
-                // Vibrate only when the error starts: with short intervals a buzz on every tick would never stop.
-                if (!autoClickInError) vibrate()
+                // Goes on until the button is pressed or a later attempt works. Started again on every
+                // attempt, in case a notification or the system cut it short.
+                vibration.start(prefs.vibrationPercent)
                 autoClickInError = true
                 toast(
                     if (matches.isEmpty()) "$attempt: nessuna risposta trovata"
@@ -246,23 +249,6 @@ class WordFinderService : AccessibilityService() {
                 )
             }
             loopHandler.postDelayed(::autoClickTick, prefs.autoClickIntervalMs)
-        }
-    }
-
-    private fun vibrate() {
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            getSystemService(VibratorManager::class.java).defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(Vibrator::class.java)
-        }
-        val effect = VibrationEffect.createOneShot(3000, VibrationEffect.DEFAULT_AMPLITUDE)
-        // Alarm usage so the vibration isn't dropped as background haptics.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
-        } else {
-            @Suppress("DEPRECATION")
-            vibrator.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
         }
     }
 
